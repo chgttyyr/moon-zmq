@@ -5,12 +5,13 @@
 
 ///|
 /// Parsed ZeroMQ transport endpoint URI.
+#derive(Eq, Debug)
 pub(all) enum Endpoint {
   /// TCP network endpoint (`tcp://host:port`).
   Tcp(String, Int32)
   /// In-process memory transport endpoint (`inproc://name`).
   Inproc(String)
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend Endpoint with Eq::{not_equal, equal}

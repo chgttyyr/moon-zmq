@@ -5,11 +5,12 @@
 
 ///|
 /// Hierarchical configuration node implementing ZeroMQ RFC 4 (ZPL).
+#derive(Eq, Debug)
 pub struct ZConfig {
   name : String
   mut value : String
   children : Array[ZConfig]
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend ZConfig with Eq::{not_equal, equal}

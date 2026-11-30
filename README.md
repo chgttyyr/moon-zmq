@@ -1,6 +1,8 @@
 # moon-zmq: 纯 MoonBit 实现的 ZeroMQ (ZMTP 3.1) 消息通信库
 
 [![CI](https://github.com/chgttyyr/moon-zmq/actions/workflows/ci.yml/badge.svg)](https://github.com/chgttyyr/moon-zmq/actions/workflows/ci.yml)
+[![Mooncakes](https://img.shields.io/badge/mooncakes.io-chgttyyr%2Fmoon__zmq-orange.svg)](https://mooncakes.io/docs/chgttyyr/moon_zmq)
+[![Compiler: moonc >= 1.0.0-rc1](https://img.shields.io/badge/moonc-%3E%3D%201.0.0--rc1-purple.svg)](https://www.moonbitlang.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Target: Native](https://img.shields.io/badge/Target-Native-green.svg)](docs/design.md)
 
@@ -67,7 +69,13 @@ import {
 moon add chgttyyr/moon_zmq
 ```
 
-> **注意**：`moon-zmq` 需在 native 目标下编译运行（`--target native`）。
+> **环境与编译要求**：需使用 `moonc >= 1.0.0-rc1` 工具链，并在 Native 目标下检查、构建与测试：
+>
+> ```bash
+> moon check --target native
+> moon build --target native
+> moon test --target native
+> ```
 
 ---
 
@@ -233,19 +241,21 @@ async fn run_poller_multiplex() -> Unit {
 
 | 规范 | 描述 | 状态 | 详细说明 |
 | :--- | :--- | :---: | :--- |
+| **RFC 4** | ZPL 属性配置语言 | **100% 完成** | 4 空格层级解析、序列化及 `SocketOptions` 双向映射 (`ZConfig`) |
+| **RFC 7 / 8** | Majordomo `MDP/0.2` 与 `MMI` | **100% 完成** | 面向服务代理 (`MdpBroker`)、LRU 调度与 `mmi.service` 服务发现 |
 | **RFC 23** | ZMTP 3.1 协议核心规范 | **100% 完成** | 支持短帧、长帧、`MORE` 标志、命令帧、版本协商与 NULL 握手 |
 | **RFC 24** | PLAIN 安全机制 | **100% 完成** | 完整覆盖 HELLO/WELCOME/INITIATE 交互流与 ZAP 认证回调 |
 | **RFC 25** | CURVE 安全机制 | **暂未实现** | 详细技术评估参见 [docs/spec-coverage.md](docs/spec-coverage.md)（等待生态标准库） |
-| **RFC 28** | REQ / REP 套接字规范 | **100% 完成** | 状态机交替校验、空帧信封（Empty Delimiter）自动封装与解包 |
-| **RFC 29** | PUB / SUB 套接字规范 | **100% 完成** | 多主题前缀匹配过滤与多连接广播分发 |
+| **RFC 27** | ZAP 1.0 认证协议 | **100% 完成** | `inproc://zeromq.zap.01` 鉴权服务、IPv4 CIDR 策略与审计日志 |
+| **RFC 28** | REQ / REP 套接字规范 | **100% 完成** | 状态机交替校验、空帧信封封装解包及 `ReliableClient` 故障转移 |
+| **RFC 29** | PUB / SUB 套接字规范 | **100% 完成** | `SubscriptionTrie` 前缀树过滤、多连接广播与 `ConflateBuffer` |
 | **RFC 30** | PIPELINE (PUSH / PULL) 规范 | **100% 完成** | 公平轮询（Round-Robin）分发与公平排队（Fair-Queuing）汇聚 |
-| **RFC 31** | ROUTER 套接字规范 | **100% 完成** | 异步多路复用、源节点 Identity 信封附加与目标寻址路由 |
-| **RFC 32** | DEALER 套接字规范 | **100% 完成** | 全双工异步点对点轮询负载分发与接收 |
-| **RFC 43** | ZeroMQ 可控代理与转发中介 | **100% 完成** | 双向流量中继、流量统计、可选旁路抓包与运行时 PAUSE/RESUME/TERMINATE 管控 |
-| **RFC 47** | XPUB / XSUB 扩展发布订阅 | **100% 完成** | 支持下游订阅/取消订阅指令向上游透明中继 |
+| **RFC 31** | ROUTER / DEALER 异步路由规范 | **100% 完成** | 异步多路复用、Identity 信封路由与全双工轮询收发 |
+| **RFC 32** | Z85 二进制文本编码规范 | **100% 完成** | 85 字符集编解码、溢出保护及任意长度填充扩展 (`z85_encode`) |
 | **RFC 37** | ZMTP 心跳保活机制 | **100% 完成** | 周期 PING 探测、对端自动应答 PONG 与失活超时自动重连 |
-| **N/A** | Poller 多路 I/O 复用器 | **100% 完成** | 单协程统一非阻塞轮询与超时探测 POLLIN / POLLOUT / POLLERR |
-| **N/A** | PAIR 点对点独占模式 | **100% 完成** | 独占双向通道，零冗余信封开销 |
+| **RFC 43** | ZeroMQ 可控代理与转发中介 | **100% 完成** | 双向流量中继、流量统计、旁路抓包与 PAUSE/RESUME/TERMINATE 管控 |
+| **RFC 47** | XPUB / XSUB 与 LVC 缓存代理 | **100% 完成** | 下游订阅透传与最新值缓存重放代理 (`LastValueCache` / `run_lvc_proxy`) |
+| **Draft / CZMQ** | `inproc://`、`Radio/Dish`、`ZActor/ZLoop` | **100% 完成** | 零拷贝进程内通道（含先 `connect` 后 `bind`）、精确群组订阅与反应器 |
 
 完整逐条规范对标说明与技术分析，请参见面向开发者的正式文档：[docs/spec-coverage.md](docs/spec-coverage.md)。
 
@@ -377,6 +387,9 @@ moon -C examples/inproc_actor run . --target native
 
 ---
 
-## 开源许可证
+## 开源许可证与合规声明
 
-本项目基于 [MIT 许可证](LICENSE) 开源。欢迎社区开发者提出 Issue 与贡献代码！
+本项目采用 OSI（开放源代码促进会）正式认可的 **[MIT 许可证](LICENSE)** 开源（`Copyright (c) 2026 chgttyyr`）。
+
+- 本项目全部代码均为依据 [ZeroMQ 官方公开 RFC 规范](https://rfc.zeromq.org/) 独立编写的 100% 纯 MoonBit 原创实现，未拷贝或移植任何第三方 GPL/LGPL 受限代码；
+- 早期协议调研阶段曾参考社区开源项目 [`Mr-Shi123/moonjupyter`](https://github.com/Mr-Shi123/moonjupyter)（MIT 许可证）的设计思路，已在文档首部予以公开致谢，完全符合原项目及 OSI 开源合规要求。

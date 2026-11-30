@@ -1,6 +1,7 @@
 ///|
 /// ZMTP 3.1 error types covering protocol violations, security failures,
 /// socket state errors, routing issues, and transport errors.
+#derive(Eq, Debug)
 pub(all) suberror ZmqError {
   ProtocolError(String)
   FrameTooLarge(Int32)
@@ -12,7 +13,7 @@ pub(all) suberror ZmqError {
   HighWaterMarkReached
   Closed
   IoError(String)
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend ZmqError with Eq::{not_equal, equal}
@@ -121,11 +122,12 @@ pub fn bytes_starts_with(haystack : Bytes, prefix : Bytes) -> Bool {
 
 ///|
 /// A single ZMTP 3.1 wire frame (either a message data frame or a command frame).
+#derive(Eq, Debug)
 pub struct Frame {
   more : Bool
   is_command : Bool
   data : Bytes
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend Frame with Eq::{not_equal, equal}
@@ -187,9 +189,10 @@ pub fn Frame::encode(self : Frame) -> Bytes {
 
 ///|
 /// A ZeroMQ multipart message consisting of one or more contiguous data frames.
+#derive(Eq, Debug)
 pub struct Message {
   frames : Array[Bytes]
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend Message with Eq::{not_equal, equal}
@@ -336,10 +339,11 @@ pub fn Message::encode(self : Message) -> Bytes {
 
 ///|
 /// Output items decoded from the ZMTP frame stream.
+#derive(Eq, Debug)
 pub(all) enum DecodedItem {
   CommandFrame(Bytes)
   DataMessage(Message)
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend DecodedItem with Eq::{not_equal, equal}

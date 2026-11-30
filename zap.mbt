@@ -13,6 +13,7 @@ pub const ZAP_DEFAULT_ENDPOINT : String = "inproc://zeromq.zap.01"
 
 ///|
 /// Status codes returned in frame 2 of a ZAP 1.0 reply (RFC 27 Section 2.2).
+#derive(Eq, Debug)
 pub(all) enum ZapStatusCode {
   /// `"200"` — Authentication succeeded.
   Ok200
@@ -22,7 +23,7 @@ pub(all) enum ZapStatusCode {
   Rejected400
   /// `"500"` — Internal error inside the ZAP handler.
   InternalError500
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend ZapStatusCode with Eq::{not_equal, equal}
@@ -55,6 +56,7 @@ pub fn ZapStatusCode::from_code_string(code : String) -> ZapStatusCode? {
 
 ///|
 /// RFC 27 ZAP 1.0 authentication request message structure.
+#derive(Eq, Debug)
 pub struct ZapRequest {
   version : String
   request_id : Bytes
@@ -63,7 +65,7 @@ pub struct ZapRequest {
   identity : Bytes
   mechanism : String
   credentials : Array[Bytes]
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend ZapRequest with Eq::{not_equal, equal}
@@ -213,6 +215,7 @@ pub fn decode_zap_metadata_blob(
 
 ///|
 /// RFC 27 ZAP 1.0 authentication reply message structure (6 frames).
+#derive(Eq, Debug)
 pub struct ZapReply {
   version : String
   request_id : Bytes
@@ -220,7 +223,7 @@ pub struct ZapReply {
   status_text : String
   user_id : String
   metadata : Bytes
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend ZapReply with Eq::{not_equal, equal}
@@ -307,12 +310,13 @@ pub fn ZapReply::from_message(msg : Message) -> ZapReply raise ZmqError {
 
 ///|
 /// Parsed IPv4 CIDR network rule (e.g. `"127.0.0.1/32"` or `"10.0.0.0/8"`).
+#derive(Eq, Debug)
 pub struct Ipv4Cidr {
   network : Int64
   mask : Int64
   prefix_len : Int32
   text : String
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend Ipv4Cidr with Eq::{not_equal, equal}
@@ -417,6 +421,7 @@ priv struct ZapUserRecord {
 
 ///|
 /// Structured audit log record emitted for each evaluated ZAP request.
+#derive(Eq, Debug)
 pub struct ZapAuditEntry {
   timestamp_ms : Int64
   domain : String
@@ -425,7 +430,7 @@ pub struct ZapAuditEntry {
   principal : String
   status_code : ZapStatusCode
   reason : String
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend ZapAuditEntry with Eq::{not_equal, equal}

@@ -1,5 +1,6 @@
 ///|
 /// High-water mark (HWM) overflow behavior when a pipe's outbound queue is full.
+#derive(Eq, Debug)
 pub(all) enum HwmPolicy {
   /// Block asynchronously until queue space becomes available.
   BlockOnFull
@@ -7,7 +8,7 @@ pub(all) enum HwmPolicy {
   DropOnFull
   /// Immediately raise `ZmqError::HighWaterMarkReached`.
   ErrorOnFull
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend HwmPolicy with Eq::{not_equal, equal}

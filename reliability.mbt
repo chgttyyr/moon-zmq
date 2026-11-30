@@ -14,6 +14,7 @@ pub const MDP_WORKER_HEADER : String = "MDPW02"
 
 ///|
 /// Command tags for Majordomo Worker Protocol (`MDP/0.2`, RFC 7 Section 2.2).
+#derive(Eq, Debug)
 pub(all) enum MdpWorkerCommand {
   /// `0x01` — Worker signals readiness for a named service.
   Ready
@@ -25,7 +26,7 @@ pub(all) enum MdpWorkerCommand {
   Heartbeat
   /// `0x05` — Graceful disconnect notification.
   Disconnect
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend MdpWorkerCommand with Eq::{not_equal, equal}

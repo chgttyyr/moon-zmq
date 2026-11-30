@@ -5,6 +5,7 @@
 
 ///|
 /// High-level classification of a dissected ZMTP 3.1 wire unit.
+#derive(Eq, Debug)
 pub(all) enum DissectedPacketKind {
   /// 64-byte ZMTP 3.1 connection greeting (`mechanism`, `version_major`, `version_minor`, `as_server`).
   GreetingPacket(String, Int32, Int32, Bool)
@@ -14,7 +15,7 @@ pub(all) enum DissectedPacketKind {
   DataFramePacket(Bool, Bool, Int32, String)
   /// Incomplete or malformed trailing wire segment (`byte_len`, `reason`).
   MalformedPacket(Int32, String)
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend DissectedPacketKind with Eq::{not_equal, equal}
@@ -24,11 +25,12 @@ pub extend DissectedPacketKind with @debug.Debug::{to_repr}
 
 ///|
 /// Annotated ZMTP wire record produced by `dissect_zmtp_wire`.
+#derive(Eq, Debug)
 pub struct DissectedPacket {
   offset : Int32
   wire_len : Int32
   kind : DissectedPacketKind
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend DissectedPacket with Eq::{not_equal, equal}
@@ -335,6 +337,7 @@ pub fn format_dissected_trace(packets : Array[DissectedPacket]) -> String {
 
 ///|
 /// Latency distribution snapshot with microsecond percentiles and fixed bucket counts.
+#derive(Eq, Debug)
 pub struct LatencySummary {
   samples : Int64
   min_us : Int64
@@ -344,7 +347,7 @@ pub struct LatencySummary {
   p90_us : Int64
   p95_us : Int64
   p99_us : Int64
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend LatencySummary with Eq::{not_equal, equal}
@@ -688,6 +691,7 @@ pub async fn RateLimiter::send_paced(
 
 ///|
 /// Operational state of an endpoint `CircuitBreaker`.
+#derive(Eq, Debug)
 pub(all) enum CircuitState {
   /// Normal operation; requests pass through and consecutive failures are counted.
   CircuitClosed
@@ -695,7 +699,7 @@ pub(all) enum CircuitState {
   CircuitOpen
   /// Probe state allowing limited trial requests until `success_threshold` consecutive probes succeed.
   CircuitHalfOpen
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend CircuitState with Eq::{not_equal, equal}

@@ -383,12 +383,13 @@ pub fn SubscriptionTrie::clear(self : SubscriptionTrie) -> Unit {
 
 ///|
 /// Cached topic snapshot stored inside a `LastValueCache`.
+#derive(Eq, Debug)
 pub struct LvcEntry {
   topic : Bytes
   message : Message
   updated_at_ms : Int64
   sequence : Int64
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend LvcEntry with Eq::{not_equal, equal}

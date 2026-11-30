@@ -1,5 +1,6 @@
 ///|
 /// Lifecycle events emitted by a ZeroMQ socket for observability and monitoring.
+#derive(Eq, Debug)
 pub(all) enum SocketEvent {
   Listening(String)
   Accepted(Int32)
@@ -8,7 +9,7 @@ pub(all) enum SocketEvent {
   HandshakeSucceeded(String, Bytes)
   HandshakeFailed(String)
   Closed
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend SocketEvent with Eq::{not_equal, equal}
@@ -941,12 +942,12 @@ pub async fn TransportHub::bind(
   let server = @socket.TcpServer(addr, reuse_addr=true) catch {
     _ => raise IoError("failed to bind \{endpoint}")
   }
-  let bound_endpoint = "tcp://\{server.addr}"
+  let local_addr = server.local_addr()
+  let bound_endpoint = "tcp://\{local_addr}"
   let accept_task = group.spawn(no_wait=true, allow_failure=true, () => {
     defer server.close()
     while !self.closed && !@async.is_being_cancelled() {
-      let accepted = server.accept() catch { _ => break }
-      let (conn, _peer_addr) = accepted
+      let conn = server.accept() catch { _ => break }
       if self.closed || @async.is_being_cancelled() {
         conn.close()
         break

@@ -23,6 +23,11 @@ jobs:
       - name: Setup MoonBit via Moonup
         uses: chawyehsu/setup-moonup@v2
 
+      - name: Verify MoonBit Compiler Version (moonc >= 1.0.0-rc1)
+        run: |
+          moonc -v
+          moon version
+
       - name: Setup Python
         uses: actions/setup-python@v5
         with:

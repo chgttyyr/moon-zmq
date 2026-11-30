@@ -7,11 +7,12 @@
 
 ///|
 /// Runtime operational state of a proxy forwarder.
+#derive(Eq, Debug)
 pub(all) enum ProxyState {
   Active
   Paused
   Terminated
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend ProxyState with Eq::{not_equal, equal}

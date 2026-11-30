@@ -1,5 +1,6 @@
 ///|
 /// Standard ZeroMQ socket types defined across RFC 28, 29, 30, and 31.
+#derive(Eq, Debug)
 pub(all) enum SocketType {
   Req
   Rep
@@ -12,7 +13,7 @@ pub(all) enum SocketType {
   Push
   Pull
   Pair
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend SocketType with Eq::{not_equal, equal}
@@ -93,12 +94,13 @@ pub fn SocketType::is_compatible_with(
 
 ///|
 /// 64-byte ZMTP 3.1 Greeting exchanged at the beginning of a connection (RFC 23 Section 3.2).
+#derive(Eq, Debug)
 pub struct Greeting {
   version_major : Int32
   version_minor : Int32
   mechanism : String
   as_server : Bool
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend Greeting with Eq::{not_equal, equal}
@@ -194,11 +196,12 @@ pub fn Greeting::decode(raw : Bytes) -> Greeting raise ZmqError {
 
 ///|
 /// ZMTP 3.1 handshake metadata properties (`Socket-Type`, `Identity`, and custom keys).
+#derive(Eq, Debug)
 pub struct Metadata {
   socket_type : String
   identity : Bytes?
   properties : Array[(String, Bytes)]
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend Metadata with Eq::{not_equal, equal}
@@ -326,6 +329,7 @@ pub fn Metadata::get(self : Metadata, key : String) -> Bytes? {
 
 ///|
 /// ZMTP 3.1 and PLAIN (RFC 24) command frames.
+#derive(Eq, Debug)
 pub(all) enum ZmtpCommand {
   Ready(Metadata)
   ErrorCmd(String)
@@ -337,7 +341,7 @@ pub(all) enum ZmtpCommand {
   Welcome
   Initiate(Metadata)
   Unknown(String, Bytes)
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend ZmtpCommand with Eq::{not_equal, equal}
@@ -566,13 +570,14 @@ pub fn decode_subscription_frame(msg : Message) -> (Bool, Bytes)? {
 
 ///|
 /// High-level events produced by a ZMTP 3.1 peer session state machine.
+#derive(Eq, Debug)
 pub(all) enum SessionEvent {
   HandshakeReady(Metadata)
   MessageReceived(Message)
   CommandReceived(ZmtpCommand)
   SendBytes(Bytes)
   ProtocolFailure(String)
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend SessionEvent with Eq::{not_equal, equal}
@@ -581,12 +586,13 @@ pub extend SessionEvent with Eq::{not_equal, equal}
 pub extend SessionEvent with @debug.Debug::{to_repr}
 
 ///|
+#derive(Eq)
 enum NullSessionState {
   AwaitGreeting
   AwaitReady
   Established
   Failed
-} derive(Eq)
+}
 
 ///|
 pub extend NullSessionState with Eq::{not_equal, equal}
