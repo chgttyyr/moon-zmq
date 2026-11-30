@@ -223,7 +223,32 @@ async fn perform_plain_handshake_server(
 
   let (username, password) = creds.unwrap()
 
-  // Validate credentials with ZAP authenticator callback if configured
+  // Validate credentials with ZAP policy engine and/or ZAP authenticator callback
+  let mut zap_ok_reply : ZapReply? = None
+  match options.zap_engine {
+    Some(engine) => {
+      let peer_ip = conn.remote_addr().to_string()
+      let zreq = ZapRequest::new_plain(
+        b"tcp-plain",
+        peer_ip,
+        username,
+        password,
+        domain=options.zap_domain,
+      )
+      let zrep = engine.evaluate(zreq, now_ms=@async.now())
+      if !zrep.is_authenticated() {
+        let err_frame = ZmtpCommand::ErrorCmd(
+          "authentication failed: 400 \{zrep.status_text}",
+        ).encode_frame()
+        conn.write(err_frame) catch {
+          _ => ()
+        }
+        raise AuthFailed("authentication failed for user '\{username}'")
+      }
+      zap_ok_reply = Some(zrep)
+    }
+    None => ()
+  }
   let is_auth_ok = match options.zap_authenticator {
     Some(auth) => auth(username, password)
     None => true
@@ -312,7 +337,11 @@ async fn perform_plain_handshake_server(
     idx = idx + 1
   }
 
-  { peer_meta: peer_meta.unwrap(), decoder, initial_items: remaining, }
+  let final_peer_meta = match zap_ok_reply {
+    Some(zrep) => merge_zap_reply_metadata(peer_meta.unwrap(), zrep)
+    None => peer_meta.unwrap()
+  }
+  { peer_meta: final_peer_meta, decoder, initial_items: remaining, }
 }
 
 ///|

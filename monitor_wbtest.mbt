@@ -52,6 +52,7 @@ async test "monitor: socket lifecycle events and metrics tracking" {
 
     // Inspect collected events
     let mut saw_listening = false
+    let mut saw_accepted = false
     let mut saw_handshake = false
     let mut saw_close = false
     while true {
@@ -59,6 +60,7 @@ async test "monitor: socket lifecycle events and metrics tracking" {
         Some(ev) =>
           match ev {
             Listening(_) => saw_listening = true
+            Accepted(_) => saw_accepted = true
             HandshakeSucceeded(_, _) => saw_handshake = true
             Closed => saw_close = true
             _ => ()
@@ -67,6 +69,7 @@ async test "monitor: socket lifecycle events and metrics tracking" {
       }
     }
     assert_true(saw_listening)
+    assert_true(saw_accepted)
     assert_true(saw_handshake)
     assert_true(saw_close)
   })

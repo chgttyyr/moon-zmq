@@ -28,11 +28,19 @@ pub struct SocketOptions {
   mut handshake_timeout_ms : Int32
   mut max_frame_size : Int32
   mut router_mandatory : Bool
+  mut router_handover : Bool
+  mut req_relaxed : Bool
   mut xpub_verbose : Bool
+  mut conflate : Bool
+  mut conflate_by_topic : Bool
+  mut rcvtimeo_ms : Int32
+  mut sndtimeo_ms : Int32
   mut send_subscribe_commands : Bool
   mut plain_credentials : (String, String)?
   mut plain_server : Bool
   mut zap_authenticator : ((String, String) -> Bool)?
+  mut zap_engine : ZapPolicyEngine?
+  mut zap_domain : String
   mut heartbeat_ivl_ms : Int32
   mut heartbeat_timeout_ms : Int32
   mut heartbeat_ttl_ms : Int32
@@ -51,11 +59,19 @@ pub fn SocketOptions::new() -> SocketOptions {
     handshake_timeout_ms: 5000,
     max_frame_size: DEFAULT_MAX_FRAME_SIZE,
     router_mandatory: false,
+    router_handover: false,
+    req_relaxed: false,
     xpub_verbose: false,
+    conflate: false,
+    conflate_by_topic: false,
+    rcvtimeo_ms: -1,
+    sndtimeo_ms: -1,
     send_subscribe_commands: false,
     plain_credentials: None,
     plain_server: false,
     zap_authenticator: None,
+    zap_engine: None,
+    zap_domain: "global",
     heartbeat_ivl_ms: 0,
     heartbeat_timeout_ms: 0,
     heartbeat_ttl_ms: 0,
@@ -182,6 +198,65 @@ pub fn SocketOptions::set_plain_server(
   if enabled {
     self.plain_credentials = None
   }
+}
+
+///|
+/// Attach an RFC 27 `ZapPolicyEngine` and `domain` for server-side IP/credential
+/// enforcement and `User-Id` / metadata injection on incoming connections.
+pub fn SocketOptions::set_zap_engine(
+  self : SocketOptions,
+  engine : ZapPolicyEngine?,
+  domain~ : String = "global",
+) -> Unit {
+  self.zap_engine = engine
+  self.zap_domain = domain
+}
+
+///|
+/// Enable or disable `ZMQ_ROUTER_HANDOVER` on a `ROUTER` socket.
+pub fn SocketOptions::set_router_handover(
+  self : SocketOptions,
+  handover : Bool,
+) -> Unit {
+  self.router_handover = handover
+}
+
+///|
+/// Enable or disable `ZMQ_REQ_RELAXED` on a `REQ` socket.
+pub fn SocketOptions::set_req_relaxed(
+  self : SocketOptions,
+  relaxed : Bool,
+) -> Unit {
+  self.req_relaxed = relaxed
+}
+
+///|
+/// Enable or disable `ZMQ_CONFLATE` latest-message coalescing on inbound queues.
+pub fn SocketOptions::set_conflate(
+  self : SocketOptions,
+  enabled : Bool,
+  by_topic~ : Bool = false,
+) -> Unit {
+  self.conflate = enabled
+  self.conflate_by_topic = by_topic
+}
+
+///|
+/// Set default receive timeout in milliseconds (`-1` = infinite, `0` = immediate).
+pub fn SocketOptions::set_rcvtimeo(
+  self : SocketOptions,
+  timeout_ms : Int32,
+) -> Unit {
+  self.rcvtimeo_ms = timeout_ms
+}
+
+///|
+/// Set default send timeout in milliseconds (`-1` = infinite, `0` = immediate).
+pub fn SocketOptions::set_sndtimeo(
+  self : SocketOptions,
+  timeout_ms : Int32,
+) -> Unit {
+  self.sndtimeo_ms = timeout_ms
 }
 
 ///|
@@ -401,7 +476,29 @@ async fn perform_null_handshake(
     idx = idx + 1
   }
   match peer_meta {
-    Some(m) => { peer_meta: m, decoder, initial_items: remaining, }
+    Some(m) => {
+      let enriched = match options.zap_engine {
+        Some(engine) => {
+          let peer_ip = conn.remote_addr().to_string()
+          let zreq = ZapRequest::new_null(
+            b"tcp-null",
+            peer_ip,
+            domain=options.zap_domain,
+            identity=m.identity.unwrap_or(b""),
+          )
+          let zrep = engine.evaluate(zreq, now_ms=@async.now())
+          if !zrep.is_authenticated() {
+            conn.write(ZmtpCommand::ErrorCmd(zrep.status_text).encode_frame()) catch {
+              _ => ()
+            }
+            raise AuthFailed(zrep.status_text)
+          }
+          merge_zap_reply_metadata(m, zrep)
+        }
+        None => m
+      }
+      { peer_meta: enriched, decoder, initial_items: remaining, }
+    }
     None => raise ProtocolError("handshake failed to produce metadata")
   }
 }
@@ -422,7 +519,9 @@ pub struct TransportHub {
   sub_events : @aqueue.Queue[Message]
   mut pending_sub_events : Int32
   local_subscriptions : Array[Bytes]
-  topic_refcounts : Map[Bytes, Int32]
+  pub_trie : SubscriptionTrie
+  sub_trie : SubscriptionTrie
+  mut conflate_buf : ConflateBuffer?
   mut reconnect_attempts : Int32
   mut handshake_failures : Int32
   mut last_auth_error : String?
@@ -452,7 +551,9 @@ pub fn TransportHub::new(
     sub_events: @aqueue.Queue(kind=Unbounded),
     pending_sub_events: 0,
     local_subscriptions: [],
-    topic_refcounts: {},
+    pub_trie: SubscriptionTrie::new(),
+    sub_trie: SubscriptionTrie::new(),
+    conflate_buf: None,
     reconnect_attempts: 0,
     handshake_failures: 0,
     last_auth_error: None,
@@ -461,6 +562,44 @@ pub fn TransportHub::new(
     bytes_sent: 0L,
     bytes_received: 0L,
     closed: false,
+  }
+}
+
+///|
+fn TransportHub::get_or_init_conflate(self : TransportHub) -> ConflateBuffer {
+  match self.conflate_buf {
+    Some(buf) => buf
+    None => {
+      let created = ConflateBuffer::new(by_topic=self.options.conflate_by_topic)
+      self.conflate_buf = Some(created)
+      created
+    }
+  }
+}
+
+///|
+/// Evict stale pipes sharing the same explicit `Identity` when `ZMQ_ROUTER_HANDOVER` is active.
+fn TransportHub::evict_duplicate_identity_if_handover(
+  self : TransportHub,
+  peer_meta : Metadata,
+) -> Unit {
+  if self.socket_type != Router || !self.options.router_handover {
+    return
+  }
+  match peer_meta.identity {
+    Some(explicit_id) =>
+      if explicit_id.length() > 0 {
+        let stale_ids : Array[Int32] = []
+        for p in self.pipes {
+          if p.peer_identity == explicit_id {
+            stale_ids.push(p.id)
+          }
+        }
+        for sid in stale_ids {
+          self.detach_pipe(sid)
+        }
+      }
+    None => ()
   }
 }
 
@@ -579,22 +718,10 @@ fn TransportHub::detach_pipe(self : TransportHub, pipe_id : Int32) -> Unit {
   }
   if idx >= 0 {
     let p = self.pipes.remove(idx)
-    // Decrement subscription reference counts if this is PUB/XPUB
-    for topic in p.subscriptions {
-      match self.topic_refcounts.get(topic) {
-        Some(c) =>
-          if c <= 1 {
-            self.topic_refcounts.remove(topic)
-            if self.socket_type == XPub {
-              self.enqueue_sub_event(
-                encode_subscription_frame(false, topic),
-                pipe_id,
-              )
-            }
-          } else {
-            self.topic_refcounts[topic] = c - 1
-          }
-        None => ()
+    let emptied = self.pub_trie.remove_pipe(pipe_id)
+    if self.socket_type == XPub {
+      for topic in emptied {
+        self.enqueue_sub_event(encode_subscription_frame(false, topic), pipe_id)
       }
     }
     p.close()
@@ -658,6 +785,17 @@ async fn TransportHub::handle_decoded_item(
           return true
         }
       }
+      if self.options.conflate &&
+        (
+          self.socket_type == Sub ||
+          self.socket_type == Pull ||
+          self.socket_type == Dealer ||
+          self.socket_type == Pair
+        ) {
+        self.get_or_init_conflate().push(msg)
+        let _ = self.inbound_notify.try_put(pipe.id) catch { _ => false }
+        return true
+      }
       let ok = pipe.push_inbound(msg)
       if ok {
         let _ = self.inbound_notify.try_put(pipe.id) catch { _ => false }
@@ -668,7 +806,8 @@ async fn TransportHub::handle_decoded_item(
 }
 
 ///|
-/// Update peer subscription state on a `PUB` or `XPUB` socket and emit `XPUB` events.
+/// Update peer subscription state on a `PUB` or `XPUB` socket via `SubscriptionTrie`
+/// and emit `XPUB` events on `0 -> 1` (or `xpub_verbose`) and `1 -> 0` transitions.
 fn TransportHub::apply_peer_subscription(
   self : TransportHub,
   pipe : Pipe,
@@ -678,12 +817,8 @@ fn TransportHub::apply_peer_subscription(
   if subscribe {
     let added_on_pipe = pipe.add_subscription(topic)
     if added_on_pipe {
-      let prev = match self.topic_refcounts.get(topic) {
-        Some(c) => c
-        None => 0
-      }
-      self.topic_refcounts[topic] = prev + 1
-      if self.socket_type == XPub && (prev == 0 || self.options.xpub_verbose) {
+      let first_global = self.pub_trie.add(topic, pipe.id)
+      if self.socket_type == XPub && (first_global || self.options.xpub_verbose) {
         self.enqueue_sub_event(encode_subscription_frame(true, topic), pipe.id)
       }
     } else if self.socket_type == XPub && self.options.xpub_verbose {
@@ -692,38 +827,22 @@ fn TransportHub::apply_peer_subscription(
   } else {
     let removed_on_pipe = pipe.remove_subscription(topic)
     if removed_on_pipe {
-      match self.topic_refcounts.get(topic) {
-        Some(c) =>
-          if c <= 1 {
-            self.topic_refcounts.remove(topic)
-            if self.socket_type == XPub {
-              self.enqueue_sub_event(
-                encode_subscription_frame(false, topic),
-                pipe.id,
-              )
-            }
-          } else {
-            self.topic_refcounts[topic] = c - 1
-          }
-        None => ()
+      let dropped_to_zero = self.pub_trie.rm(topic, pipe.id)
+      if self.socket_type == XPub && dropped_to_zero {
+        self.enqueue_sub_event(encode_subscription_frame(false, topic), pipe.id)
       }
     }
   }
 }
 
 ///|
-/// Check whether `msg` matches any local subscription prefix on a `SUB` socket.
+/// Check whether `msg` matches any local subscription prefix on a `SUB` socket
+/// using `O(|topic|)` prefix lookup in `sub_trie`.
 pub fn TransportHub::matches_local_subscription(
   self : TransportHub,
   msg : Message,
 ) -> Bool {
-  let first = msg.first_bytes()
-  for prefix in self.local_subscriptions {
-    if bytes_starts_with(first, prefix) {
-      return true
-    }
-  }
-  false
+  self.sub_trie.matches_any(msg.first_bytes())
 }
 
 ///|
@@ -752,6 +871,7 @@ async fn TransportHub::run_peer_connection(
   self : TransportHub,
   group : @async.TaskGroup,
   conn : @socket.Tcp,
+  accepted_from_listener~ : Bool = false,
 ) -> Unit {
   defer conn.close()
   if self.closed {
@@ -780,6 +900,7 @@ async fn TransportHub::run_peer_connection(
   if self.closed || (self.socket_type == Pair && self.active_peer_count() >= 1) {
     return
   }
+  self.evict_duplicate_identity_if_handover(hs.peer_meta)
   let pipe_id = self.next_pipe_id
   self.next_pipe_id = self.next_pipe_id + 1
   let pipe = Pipe::new(
@@ -789,7 +910,11 @@ async fn TransportHub::run_peer_connection(
     rcvhwm=self.options.rcvhwm,
   )
   self.pipes.push(pipe)
-  self.emit_event(Connected(pipe_id))
+  if accepted_from_listener {
+    self.emit_event(Accepted(pipe_id))
+  } else {
+    self.emit_event(Connected(pipe_id))
+  }
   self.emit_event(
     HandshakeSucceeded(hs.peer_meta.socket_type, pipe.peer_identity),
   )
@@ -953,7 +1078,7 @@ pub async fn TransportHub::bind(
         break
       }
       let conn_task = group.spawn(no_wait=true, allow_failure=true, () => {
-        self.run_peer_connection(group, conn)
+        self.run_peer_connection(group, conn, accepted_from_listener=true)
       })
       self.tasks.push(conn_task)
     }
@@ -1115,6 +1240,10 @@ pub fn TransportHub::can_recv(self : TransportHub) -> Bool {
   if self.closed {
     return false
   }
+  match self.conflate_buf {
+    Some(buf) => if buf.has_message() { return true }
+    None => ()
+  }
   for p in self.pipes {
     if p.has_inbound() {
       return true
@@ -1144,6 +1273,7 @@ pub fn TransportHub::close(self : TransportHub) -> Unit {
     return
   }
   self.closed = true
+  self.pending_sub_events = 0
   self.emit_event(Closed)
   self.inbound_notify.close(clear=true)
   self.pipe_ready_notify.close(clear=true)

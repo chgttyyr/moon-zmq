@@ -154,7 +154,12 @@ pub fn Socket::can_send(self : Socket) -> Bool {
     Req =>
       match self.req_state {
         SendReady => self.hub.can_send()
-        _ => false
+        WaitReply(p) =>
+          if self.options.req_relaxed || !p.is_open() {
+            self.hub.can_send()
+          } else {
+            false
+          }
       }
     Rep =>
       match self.rep_state {
@@ -252,6 +257,53 @@ pub fn Socket::set_plain_server(
 }
 
 ///|
+/// Attach an RFC 27 `ZapPolicyEngine` for IP/CIDR filtering, credential verification,
+/// and authenticated `User-Id` / metadata injection onto incoming peer pipes.
+pub fn Socket::set_zap_engine(
+  self : Socket,
+  engine : ZapPolicyEngine?,
+  domain~ : String = "global",
+) -> Unit {
+  self.options.set_zap_engine(engine, domain~)
+}
+
+///|
+/// Enable or disable `ZMQ_ROUTER_HANDOVER` on a `ROUTER` socket.
+pub fn Socket::set_router_handover(self : Socket, handover : Bool) -> Unit {
+  self.options.set_router_handover(handover)
+}
+
+///|
+/// Enable or disable `ZMQ_REQ_RELAXED` on a `REQ` socket so a new `send()` cancels
+/// an unanswered request instead of raising `InvalidState`.
+pub fn Socket::set_req_relaxed(self : Socket, relaxed : Bool) -> Unit {
+  self.options.set_req_relaxed(relaxed)
+}
+
+///|
+/// Enable or disable `ZMQ_CONFLATE` inbound message coalescing (`by_topic=false` keeps
+/// the single freshest message overall; `by_topic=true` keeps the freshest per topic).
+pub fn Socket::set_conflate(
+  self : Socket,
+  enabled : Bool,
+  by_topic~ : Bool = false,
+) -> Unit {
+  self.options.set_conflate(enabled, by_topic~)
+}
+
+///|
+/// Configure `ZMQ_RCVTIMEO` default receive timeout in milliseconds (`-1` = infinite).
+pub fn Socket::set_rcvtimeo(self : Socket, timeout_ms : Int32) -> Unit {
+  self.options.set_rcvtimeo(timeout_ms)
+}
+
+///|
+/// Configure `ZMQ_SNDTIMEO` default send timeout in milliseconds (`-1` = infinite).
+pub fn Socket::set_sndtimeo(self : Socket, timeout_ms : Int32) -> Unit {
+  self.options.set_sndtimeo(timeout_ms)
+}
+
+///|
 /// Bind a local `"tcp://host:port"` or `"inproc://name"` endpoint and begin accepting peers in `group`.
 /// Returns the resolved endpoint string (e.g. `"tcp://127.0.0.1:54321"` or `"inproc://workers"`).
 pub async fn Socket::bind(
@@ -311,10 +363,16 @@ pub async fn Socket::send(
           let pipe = self.hub.send_round_robin_with_pipe(wrapped, policy~)
           self.req_state = WaitReply(pipe)
         }
-        WaitReply(_) =>
-          raise InvalidState(
-            "REQ socket cannot send while waiting for a reply (strict send/recv alternation)",
-          )
+        WaitReply(prev_pipe) =>
+          if self.options.req_relaxed || !prev_pipe.is_open() {
+            let wrapped = wrap_req_envelope(msg)
+            let pipe = self.hub.send_round_robin_with_pipe(wrapped, policy~)
+            self.req_state = WaitReply(pipe)
+          } else {
+            raise InvalidState(
+              "REQ socket cannot send while waiting for a reply (strict send/recv alternation)",
+            )
+          }
       }
     Rep =>
       match self.rep_state {
@@ -332,16 +390,7 @@ pub async fn Socket::send(
       }
     Dealer | Push | Pair => self.hub.send_round_robin(msg, policy~)
     Router => self.hub.send_router(msg, policy~)
-    Pub | XPub =>
-      if self.socket_type == Pub {
-        self.hub.send_pub(msg) catch {
-          _ => ()
-        }
-      } else {
-        self.hub.send_xsub(msg) catch {
-          _ => ()
-        }
-      }
+    Pub | XPub => self.hub.send_pub(msg) catch { _ => () }
     XSub => self.hub.send_xsub(msg) catch { _ => () }
     Pull =>
       raise InvalidState(
@@ -396,7 +445,18 @@ async fn Socket::recv_internal(self : Socket) -> Message raise ZmqError {
           )
         WaitReply(pipe) => {
           while !self.closed {
-            let raw = pipe.recv_message()
+            let raw = pipe.recv_message() catch {
+              Closed =>
+                if self.closed {
+                  raise Closed
+                } else {
+                  if self.options.req_relaxed {
+                    self.req_state = SendReady
+                  }
+                  raise IoError("peer disconnected while REQ awaited reply")
+                }
+              err => raise err
+            }
             match unwrap_req_envelope(raw) {
               Some(payload) => {
                 self.req_state = SendReady
@@ -428,7 +488,15 @@ async fn Socket::recv_internal(self : Socket) -> Message raise ZmqError {
           raise Closed
         }
       }
-    Pair | Dealer | Pull | Sub | XSub => {
+    Pair | Dealer | Pull | Sub => {
+      if self.options.conflate {
+        let msg = self.hub.get_or_init_conflate().pop()
+        return msg
+      }
+      let (_, msg) = self.hub.recv_fair_queue()
+      msg
+    }
+    XSub => {
       let (_, msg) = self.hub.recv_fair_queue()
       msg
     }
@@ -576,4 +644,102 @@ pub fn Socket::bytes_received(self : Socket) -> Int64 {
 /// List of IDs of all currently active peer connections.
 pub fn Socket::active_peer_ids(self : Socket) -> Array[Int32] {
   self.hub.active_peer_ids()
+}
+
+///|
+/// Look up the negotiated ZMTP `Metadata` (including ZAP-injected `User-Id` and custom
+/// attributes) for an active peer identified by `routing_id` or `pipe_id`.
+pub fn Socket::peer_metadata_by_identity(
+  self : Socket,
+  routing_id : Bytes,
+) -> Metadata? {
+  for p in self.hub.pipes {
+    if p.is_open() && p.peer_identity == routing_id {
+      return Some(p.peer_metadata)
+    }
+  }
+  None
+}
+
+///|
+/// Non-blocking receive (`ZMQ_DONTWAIT`): returns `Some(msg)` if a message is
+/// immediately available without waiting, or `None` if no message is ready.
+pub async fn Socket::try_recv(self : Socket) -> Message? raise ZmqError {
+  if self.closed {
+    raise Closed
+  }
+  if !self.can_recv() {
+    return None
+  }
+  Some(self.recv())
+}
+
+///|
+/// Non-blocking send (`ZMQ_DONTWAIT`): sends `msg` immediately if writable without
+/// blocking, returning `true` if sent or `false` if no writable peer / HWM reached.
+pub async fn Socket::try_send(
+  self : Socket,
+  msg : Message,
+) -> Bool raise ZmqError {
+  if self.closed {
+    raise Closed
+  }
+  if !self.can_send() {
+    return false
+  }
+  self.send(msg, policy=ErrorOnFull) catch {
+    HighWaterMarkReached => return false
+    err => raise err
+  }
+  true
+}
+
+///|
+/// Receive a `Message` waiting up to `timeout_ms` (falls back to `options.rcvtimeo_ms`
+/// when `timeout_ms < -1`). Returns `None` on timeout expiry.
+pub async fn Socket::recv_timeout(
+  self : Socket,
+  timeout_ms~ : Int32 = -2,
+) -> Message? raise ZmqError {
+  if self.closed {
+    raise Closed
+  }
+  let eff = if timeout_ms == -2 { self.options.rcvtimeo_ms } else { timeout_ms }
+  if eff < 0 {
+    return Some(self.recv())
+  }
+  let poller = Poller::new()
+  poller.add(self, POLLIN)
+  let ready = poller.poll(timeout_ms=eff) catch { _ => raise Closed }
+  if ready > 0 && poller.has_in(self) {
+    Some(self.recv())
+  } else {
+    None
+  }
+}
+
+///|
+/// Send a `Message` waiting up to `timeout_ms` for writability (falls back to
+/// `options.sndtimeo_ms` when `timeout_ms < -1`). Returns `false` on timeout expiry.
+pub async fn Socket::send_timeout(
+  self : Socket,
+  msg : Message,
+  timeout_ms~ : Int32 = -2,
+) -> Bool raise ZmqError {
+  if self.closed {
+    raise Closed
+  }
+  let eff = if timeout_ms == -2 { self.options.sndtimeo_ms } else { timeout_ms }
+  if eff < 0 {
+    self.send(msg)
+    return true
+  }
+  let poller = Poller::new()
+  poller.add(self, POLLOUT)
+  let ready = poller.poll(timeout_ms=eff) catch { _ => raise Closed }
+  if ready > 0 && poller.has_out(self) {
+    self.try_send(msg)
+  } else {
+    false
+  }
 }

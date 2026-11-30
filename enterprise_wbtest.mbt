@@ -513,3 +513,156 @@ test "diagnostics: ZMTP wire dissector, LatencyHistogram, RateLimiter, and Circu
   cb.record_success()
   assert_eq(cb.current_state(now_ms=130L), CircuitClosed)
 }
+
+///|
+async test "utf8_conflate_and_xpub_filter: full Unicode UTF-8, ZMQ_CONFLATE, and XPUB topic filtering" {
+  // 1. Lossless Chinese + Emoji UTF-8 encoding/decoding
+  let unicode_text = "你好，MoonBit ZeroMQ 🚀 分布式消息总线"
+  let msg = Message::from_string(unicode_text)
+  assert_eq(msg.first_string(), unicode_text)
+  let multi_u = Message::from_strings([
+    "主题.行情", "比特币=98000", "状态=正常",
+  ])
+  assert_eq(multi_u.to_string_array(), [
+    "主题.行情", "比特币=98000", "状态=正常",
+  ])
+
+  @async.with_task_group(async fn(group) {
+    let ctx = Context::new()
+    defer ctx.term()
+
+    // 2. Socket-level ZMQ_CONFLATE coalesces bursts to latest message + try_recv / recv_timeout
+    let pull = ctx.socket(Pull)
+    pull.set_conflate(true)
+    let _ = pull.bind(group, "inproc://conflate-pipe")
+    assert_eq(pull.try_recv(), None)
+    assert_eq(pull.recv_timeout(timeout_ms=15), None)
+
+    let push = ctx.socket(Push)
+    push.connect(group, "inproc://conflate-pipe")
+    while push.active_peer_count() < 1 {
+      @async.sleep(5)
+    }
+    push.send_string("旧状态-1")
+    push.send_string("旧状态-2")
+    push.send_string("最新状态-3")
+    @async.sleep(30)
+
+    let freshest = pull.recv_string()
+    assert_eq(freshest, "最新状态-3")
+    assert_eq(pull.try_recv(), None)
+
+    // 3. XPUB server-side topic filtering via standard proxy_steerable(xsub, xpub)
+    let xsub = ctx.socket(XSub)
+    let xpub = ctx.socket(XPub)
+    let ctrl_s = ctx.socket(Pull)
+    let ctrl_c = ctx.socket(Push)
+    let _ = xsub.bind(group, "inproc://xp-front")
+    let _ = xpub.bind(group, "inproc://xp-back")
+    let _ = ctrl_s.bind(group, "inproc://xp-ctrl")
+    ctrl_c.connect(group, "inproc://xp-ctrl")
+
+    let proxy_job = group.spawn(allow_failure=true, async fn() {
+      proxy_steerable(xsub, xpub, control=Some(ctrl_s))
+    })
+
+    // Use XSUB downstream (which has NO client-side filter) to prove XPUB filters server-side!
+    let down_a = ctx.socket(XSub)
+    let down_b = ctx.socket(XSub)
+    down_a.connect(group, "inproc://xp-back")
+    down_b.connect(group, "inproc://xp-back")
+    let up_pub = ctx.socket(Pub)
+    up_pub.connect(group, "inproc://xp-front")
+    while xpub.active_peer_count() < 2 || xsub.active_peer_count() < 1 {
+      @async.sleep(5)
+    }
+    down_a.subscribe_string("alpha.")
+    down_b.subscribe_string("beta.")
+    @async.sleep(60)
+
+    up_pub.send_string("beta.only-for-b")
+    up_pub.send_string("alpha.only-for-a")
+    assert_eq(down_a.recv_string(), "alpha.only-for-a")
+    assert_eq(down_b.recv_string(), "beta.only-for-b")
+
+    ctrl_c.send_string("TERMINATE")
+    proxy_job.wait()
+  })
+}
+
+///|
+async test "zap_socket_handover_and_relaxed: live ZAP metadata injection, ROUTER_HANDOVER, and REQ_RELAXED" {
+  @async.with_task_group(async fn(group) {
+    let ctx = Context::new()
+    defer ctx.term()
+
+    // 1. Live Socket::set_zap_engine on TCP ROUTER with User-Id & Role metadata injection
+    let zap = ZapPolicyEngine::new()
+    zap.allow_ip("127.0.0.0/8")
+    zap.upsert_plain_user("quant_bot", "k9#pass", domain="prod", properties=[
+      ("Tenant", "alpha-fund"),
+    ])
+
+    let router = ctx.socket(Router)
+    router.set_router_handover(true)
+    router.set_plain_server(true)
+    router.set_zap_engine(Some(zap), domain="prod")
+    let ep = router.bind(group, "tcp://127.0.0.1:0")
+
+    let dealer1 = ctx.socket(Dealer)
+    dealer1.set_identity(b"bot-id-1")
+    dealer1.set_plain_credentials("quant_bot", "k9#pass")
+    dealer1.connect(group, ep)
+    while router.active_peer_count() < 1 {
+      @async.sleep(10)
+    }
+    dealer1.send_string("hello-1")
+    let r1 = router.recv()
+    assert_eq(r1.frames[0], b"bot-id-1")
+    match router.peer_metadata_by_identity(b"bot-id-1") {
+      Some(meta) => {
+        assert_eq(meta.get("User-Id"), Some(b"quant_bot"))
+        assert_eq(meta.get("Tenant"), Some(b"alpha-fund"))
+      }
+      None => fail("expected peer metadata for bot-id-1")
+    }
+
+    // 2. ZMQ_ROUTER_HANDOVER: second dealer connects with same identity "bot-id-1" and takes over
+    let dealer2 = ctx.socket(Dealer)
+    dealer2.set_identity(b"bot-id-1")
+    dealer2.set_plain_credentials("quant_bot", "k9#pass")
+    dealer2.connect(group, ep)
+    @async.sleep(50)
+    assert_eq(router.active_peer_count(), 1)
+    router.send(Message::multipart([b"bot-id-1", b"routed-to-new-owner"]))
+    assert_eq(dealer2.recv_string(), "routed-to-new-owner")
+    dealer1.close()
+
+    // 3. ZMQ_REQ_RELAXED allows issuing a fresh send() after an unanswered request
+    let req = ctx.socket(Req)
+    req.set_req_relaxed(true)
+    let dead_rep = ctx.socket(Router) // receives without replying to simulate stalled server
+    let live_rep = ctx.socket(Rep)
+    let _ = dead_rep.bind(group, "inproc://stalled-srv")
+    req.connect(group, "inproc://stalled-srv")
+    while req.active_peer_count() < 1 {
+      @async.sleep(5)
+    }
+    req.send_string("lost-req")
+    assert_eq(req.recv_timeout(timeout_ms=20), None)
+    dead_rep.close()
+
+    let _ = live_rep.bind(group, "inproc://healthy-srv")
+    req.connect(group, "inproc://healthy-srv")
+    while live_rep.active_peer_count() < 1 {
+      @async.sleep(5)
+    }
+    let srv_t = group.spawn(allow_failure=true, async fn() {
+      let q = live_rep.recv_string()
+      live_rep.send_string("recovered:\{q}")
+    })
+    req.send_string("retry-req")
+    assert_eq(req.recv_string(), "recovered:retry-req")
+    srv_t.wait()
+  })
+}

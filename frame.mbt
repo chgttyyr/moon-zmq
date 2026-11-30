@@ -60,7 +60,7 @@ pub const FLAG_RESERVED_MASK : Int32 = 0xF8
 pub const DEFAULT_MAX_FRAME_SIZE : Int32 = 67108864
 
 ///|
-/// Convert an ASCII string into raw bytes.
+/// Convert an ASCII string into raw bytes (1 byte per character, low 8 bits).
 pub fn string_to_ascii_bytes(s : String) -> Bytes {
   let out : Array[Byte] = Array(capacity=s.length())
   for i = 0; i < s.length(); i = i + 1 {
@@ -75,6 +75,110 @@ pub fn ascii_bytes_to_string(b : Bytes) -> String {
   let sb = StringBuilder()
   for i = 0; i < b.length(); i = i + 1 {
     sb.write_char(Int32::unsafe_to_char(b[i].to_int()))
+  }
+  sb.to_string()
+}
+
+///|
+/// Encode a MoonBit `String` (UTF-16 code units, including surrogate pairs) into
+/// canonical RFC 3629 UTF-8 `Bytes`. Pure ASCII strings encode byte-identically.
+pub fn string_to_utf8_bytes(s : String) -> Bytes {
+  let len = s.length()
+  let out : Array[Byte] = Array(capacity=len)
+  let mut i = 0
+  while i < len {
+    let cu = s.code_unit_at(i).to_int() & 0xFFFF
+    if cu < 0x80 {
+      out.push(cu.to_byte())
+      i = i + 1
+    } else if cu < 0x800 {
+      out.push((0xC0 | (cu >> 6)).to_byte())
+      out.push((0x80 | (cu & 0x3F)).to_byte())
+      i = i + 1
+    } else if cu >= 0xD800 && cu <= 0xDBFF && i + 1 < len {
+      let lo = s.code_unit_at(i + 1).to_int() & 0xFFFF
+      if lo >= 0xDC00 && lo <= 0xDFFF {
+        let cp = 0x10000 + (((cu - 0xD800) << 10) | (lo - 0xDC00))
+        out.push((0xF0 | (cp >> 18)).to_byte())
+        out.push((0x80 | ((cp >> 12) & 0x3F)).to_byte())
+        out.push((0x80 | ((cp >> 6) & 0x3F)).to_byte())
+        out.push((0x80 | (cp & 0x3F)).to_byte())
+        i = i + 2
+      } else {
+        out.push(b'\xEF')
+        out.push(b'\xBF')
+        out.push(b'\xBD')
+        i = i + 1
+      }
+    } else {
+      out.push((0xE0 | (cu >> 12)).to_byte())
+      out.push((0x80 | ((cu >> 6) & 0x3F)).to_byte())
+      out.push((0x80 | (cu & 0x3F)).to_byte())
+      i = i + 1
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// Decode UTF-8 `Bytes` into a MoonBit `String` per RFC 3629, falling back to
+/// Latin-1 byte mapping on standalone invalid continuation bytes so arbitrary
+/// binary routing frames remain inspectable without raising.
+pub fn utf8_bytes_to_string(b : Bytes) -> String {
+  let sb = StringBuilder()
+  let n = b.length()
+  let mut i = 0
+  while i < n {
+    let b0 = b[i].to_int() & 0xFF
+    if b0 < 0x80 {
+      sb.write_char(Int32::unsafe_to_char(b0))
+      i = i + 1
+    } else if (b0 & 0xE0) == 0xC0 && i + 1 < n {
+      let b1 = b[i + 1].to_int() & 0xFF
+      if (b1 & 0xC0) == 0x80 {
+        let cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
+        if cp >= 0x80 {
+          sb.write_char(Int32::unsafe_to_char(cp))
+          i = i + 2
+          continue
+        }
+      }
+      sb.write_char(Int32::unsafe_to_char(b0))
+      i = i + 1
+    } else if (b0 & 0xF0) == 0xE0 && i + 2 < n {
+      let b1 = b[i + 1].to_int() & 0xFF
+      let b2 = b[i + 2].to_int() & 0xFF
+      if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 {
+        let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+        if cp >= 0x800 && !(cp >= 0xD800 && cp <= 0xDFFF) {
+          sb.write_char(Int32::unsafe_to_char(cp))
+          i = i + 3
+          continue
+        }
+      }
+      sb.write_char(Int32::unsafe_to_char(b0))
+      i = i + 1
+    } else if (b0 & 0xF8) == 0xF0 && i + 3 < n {
+      let b1 = b[i + 1].to_int() & 0xFF
+      let b2 = b[i + 2].to_int() & 0xFF
+      let b3 = b[i + 3].to_int() & 0xFF
+      if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 {
+        let cp = ((b0 & 0x07) << 18) |
+          ((b1 & 0x3F) << 12) |
+          ((b2 & 0x3F) << 6) |
+          (b3 & 0x3F)
+        if cp >= 0x10000 && cp <= 0x10FFFF {
+          sb.write_char(Int32::unsafe_to_char(cp))
+          i = i + 4
+          continue
+        }
+      }
+      sb.write_char(Int32::unsafe_to_char(b0))
+      i = i + 1
+    } else {
+      sb.write_char(Int32::unsafe_to_char(b0))
+      i = i + 1
+    }
   }
   sb.to_string()
 }
@@ -207,9 +311,9 @@ pub fn Message::from_bytes(payload : Bytes) -> Message {
 }
 
 ///|
-/// Construct a single-frame message from an ASCII/UTF-8 string.
+/// Construct a single-frame message from a UTF-8 string.
 pub fn Message::from_string(s : String) -> Message {
-  { frames: [string_to_ascii_bytes(s)], }
+  { frames: [string_to_utf8_bytes(s)], }
 }
 
 ///|
@@ -240,9 +344,9 @@ pub fn Message::first_bytes(self : Message) -> Bytes {
 }
 
 ///|
-/// Return the first frame decoded as a string.
+/// Return the first frame decoded as a UTF-8 string.
 pub fn Message::first_string(self : Message) -> String {
-  ascii_bytes_to_string(self.first_bytes())
+  utf8_bytes_to_string(self.first_bytes())
 }
 
 ///|
@@ -278,10 +382,10 @@ pub fn Message::frame_at(self : Message, index : Int32) -> Bytes? {
 }
 
 ///|
-/// Get the string representation of the frame at `index`, or `None` if out of bounds.
+/// Get the UTF-8 string representation of the frame at `index`, or `None` if out of bounds.
 pub fn Message::frame_string_at(self : Message, index : Int32) -> String? {
   match self.frame_at(index) {
-    Some(b) => Some(ascii_bytes_to_string(b))
+    Some(b) => Some(utf8_bytes_to_string(b))
     None => None
   }
 }
@@ -298,27 +402,27 @@ pub fn Message::add_frame(self : Message, frame : Bytes) -> Message {
 }
 
 ///|
-/// Create a new `Message` with an additional string frame appended at the end.
+/// Create a new `Message` with an additional UTF-8 string frame appended at the end.
 pub fn Message::add_string(self : Message, str : String) -> Message {
-  self.add_frame(string_to_ascii_bytes(str))
+  self.add_frame(string_to_utf8_bytes(str))
 }
 
 ///|
-/// Construct a multipart message from an array of string frames.
+/// Construct a multipart message from an array of UTF-8 string frames.
 pub fn Message::from_strings(strings : Array[String]) -> Message {
   let frames : Array[Bytes] = Array(capacity=strings.length())
   for s in strings {
-    frames.push(string_to_ascii_bytes(s))
+    frames.push(string_to_utf8_bytes(s))
   }
   Message::multipart(frames)
 }
 
 ///|
-/// Convert all frames into an array of strings.
+/// Convert all frames into an array of UTF-8 strings.
 pub fn Message::to_string_array(self : Message) -> Array[String] {
   let arr : Array[String] = Array(capacity=self.frames.length())
   for f in self.frames {
-    arr.push(ascii_bytes_to_string(f))
+    arr.push(utf8_bytes_to_string(f))
   }
   arr
 }

@@ -150,9 +150,10 @@ async fn TransportHub::send_router(
   }
   let payload_msg = Message::multipart(payload_frames)
 
-  // Find destination pipe
+  // Find destination pipe (scan newest active pipe first so reconnected identities take precedence)
   let mut target_pipe : Pipe? = None
-  for p in self.pipes {
+  for i = self.pipes.length() - 1; i >= 0; i = i - 1 {
+    let p = self.pipes[i]
     if p.peer_identity == target_id && p.is_open() {
       target_pipe = Some(p)
       break
@@ -180,15 +181,25 @@ async fn TransportHub::send_router(
 
 ///|
 /// Publish a message to all connected peers whose registered topic subscriptions match
-/// the message's first frame (RFC 29 Section 2.1).
+/// the message's first frame via `O(|topic|)` lookup in `pub_trie` (RFC 29 & RFC 47).
 ///
 /// Uses `DropOnFull` HWM policy: if an individual peer's outbound queue is full,
 /// messages destined for that peer are dropped without blocking or raising.
 async fn TransportHub::send_pub(self : TransportHub, msg : Message) -> Unit {
+  if self.pipes.is_empty() {
+    return
+  }
+  let matched_ids = self.pub_trie.match_pipes(msg.first_bytes())
+  if matched_ids.is_empty() {
+    return
+  }
   let encoded = msg.encode()
-  for p in self.pipes {
-    if p.is_open() && p.matches_subscription(msg) {
-      let _ = p.send_wire(encoded, policy=DropOnFull) catch { _ => false }
+  for pid in matched_ids {
+    for p in self.pipes {
+      if p.id == pid && p.is_open() {
+        let _ = p.send_wire(encoded, policy=DropOnFull) catch { _ => false }
+        break
+      }
     }
   }
 }
@@ -197,7 +208,7 @@ async fn TransportHub::send_pub(self : TransportHub, msg : Message) -> Unit {
 /// Forward a subscription or unsubscription message across an `XSUB` socket to publishers.
 ///
 /// If `msg` is a valid subscription frame (`0x01` or `0x00` prefix), also updates the
-/// local subscription registry so it will be automatically resent on reconnect.
+/// local subscription registry and `sub_trie` so it will be automatically resent on reconnect.
 async fn TransportHub::send_xsub(self : TransportHub, msg : Message) -> Unit {
   match decode_subscription_frame(msg) {
     Some((is_sub, topic)) =>
@@ -211,6 +222,7 @@ async fn TransportHub::send_xsub(self : TransportHub, msg : Message) -> Unit {
         }
         if !exists {
           self.local_subscriptions.push(topic)
+          let _ = self.sub_trie.add(topic, 0)
         }
       } else {
         let mut idx = -1
@@ -222,6 +234,7 @@ async fn TransportHub::send_xsub(self : TransportHub, msg : Message) -> Unit {
         }
         if idx >= 0 {
           let _ = self.local_subscriptions.remove(idx)
+          let _ = self.sub_trie.rm(topic, 0)
         }
       }
     None => ()
@@ -250,7 +263,7 @@ async fn TransportHub::recv_router(
 }
 
 ///|
-/// Add a topic prefix subscription to a `SUB` socket.
+/// Add a topic prefix subscription to a `SUB` or `XSUB` socket.
 ///
 /// If already connected, immediately sends a subscription frame (`0x01` + topic)
 /// across all active peer pipes.
@@ -273,6 +286,7 @@ pub async fn Socket::subscribe(
   }
   if !exists {
     self.hub.local_subscriptions.push(topic)
+    let _ = self.hub.sub_trie.add(topic, 0)
   }
   let wire = encode_subscription_frame(true, topic).encode()
   for p in self.hub.pipes {
@@ -283,16 +297,16 @@ pub async fn Socket::subscribe(
 }
 
 ///|
-/// Convenience helper to subscribe to a string topic prefix.
+/// Convenience helper to subscribe to a UTF-8 string topic prefix.
 pub async fn Socket::subscribe_string(
   self : Socket,
   topic : String,
 ) -> Unit raise ZmqError {
-  self.subscribe(string_to_ascii_bytes(topic))
+  self.subscribe(string_to_utf8_bytes(topic))
 }
 
 ///|
-/// Remove a topic prefix subscription from a `SUB` socket.
+/// Remove a topic prefix subscription from a `SUB` or `XSUB` socket.
 ///
 /// Sends an unsubscription frame (`0x00` + topic) across all active peer pipes.
 pub async fn Socket::unsubscribe(
@@ -316,6 +330,7 @@ pub async fn Socket::unsubscribe(
   }
   if idx >= 0 {
     let _ = self.hub.local_subscriptions.remove(idx)
+    let _ = self.hub.sub_trie.rm(topic, 0)
   }
   let wire = encode_subscription_frame(false, topic).encode()
   for p in self.hub.pipes {
@@ -326,10 +341,10 @@ pub async fn Socket::unsubscribe(
 }
 
 ///|
-/// Convenience helper to unsubscribe from a string topic prefix.
+/// Convenience helper to unsubscribe from a UTF-8 string topic prefix.
 pub async fn Socket::unsubscribe_string(
   self : Socket,
   topic : String,
 ) -> Unit raise ZmqError {
-  self.unsubscribe(string_to_ascii_bytes(topic))
+  self.unsubscribe(string_to_utf8_bytes(topic))
 }

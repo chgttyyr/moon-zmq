@@ -552,6 +552,28 @@ async fn perform_inproc_plain_handshake(
   let peer_meta = if is_server {
     let hello_body = read_next_cmd()
     let (user, pass) = decode_plain_hello(hello_body)
+    let mut zap_reply_opt : ZapReply? = None
+    match options.zap_engine {
+      Some(engine) => {
+        let zreq = ZapRequest::new_plain(
+          b"inproc-plain",
+          "127.0.0.1",
+          user,
+          pass,
+          domain=options.zap_domain,
+        )
+        let zrep = engine.evaluate(zreq, now_ms=@async.now())
+        if !zrep.is_authenticated() {
+          let reason = "PLAIN authentication failed: \{zrep.status_text}"
+          conn.write(ZmtpCommand::ErrorCmd(reason).encode_frame()) catch {
+            _ => ()
+          }
+          raise AuthFailed(reason)
+        }
+        zap_reply_opt = Some(zrep)
+      }
+      None => ()
+    }
     let allowed = match options.zap_authenticator {
       Some(cb) => cb(user, pass)
       None => true
@@ -574,7 +596,10 @@ async fn perform_inproc_plain_handshake(
       None => raise ProtocolError("unknown Socket-Type: \{m.socket_type}")
     }
     conn.write(ZmtpCommand::Ready(local_meta).encode_frame())
-    m
+    match zap_reply_opt {
+      Some(zrep) => merge_zap_reply_metadata(m, zrep)
+      None => m
+    }
   } else {
     let (user, pass) = match options.plain_credentials {
       Some(creds) => creds
@@ -659,6 +684,7 @@ async fn TransportHub::run_inproc_peer_connection(
   if self.closed || (self.socket_type == Pair && self.active_peer_count() >= 1) {
     return
   }
+  self.evict_duplicate_identity_if_handover(hs.peer_meta)
   let pipe_id = self.next_pipe_id
   self.next_pipe_id = self.next_pipe_id + 1
   let pipe = Pipe::new(

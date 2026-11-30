@@ -359,13 +359,13 @@ pub fn WireWriter::write_raw_bytes(self : WireWriter, bytes : Bytes) -> Unit {
 }
 
 ///|
-/// Write a ZMTP short string (`1-byte length` + up to 255 ASCII/UTF-8 bytes).
-/// Raises `ProtocolError` if string length exceeds 255 bytes.
+/// Write a ZMTP short string (`1-byte length` + up to 255 UTF-8 bytes).
+/// Raises `ProtocolError` if UTF-8 byte length exceeds 255 bytes.
 pub fn WireWriter::write_short_string(
   self : WireWriter,
   s : String,
 ) -> Unit raise ZmqError {
-  let raw = string_to_ascii_bytes(s)
+  let raw = string_to_utf8_bytes(s)
   if raw.length() > 255 {
     let n = raw.length()
     raise ProtocolError("ZMTP short string exceeds 255 bytes (got \{n})")
@@ -375,9 +375,9 @@ pub fn WireWriter::write_short_string(
 }
 
 ///|
-/// Write a ZMTP long string (`4-byte big-endian length` + string bytes).
+/// Write a ZMTP long string (`4-byte big-endian length` + UTF-8 string bytes).
 pub fn WireWriter::write_long_string(self : WireWriter, s : String) -> Unit {
-  let raw = string_to_ascii_bytes(s)
+  let raw = string_to_utf8_bytes(s)
   self.write_i32_be(raw.length())
   self.write_raw_bytes(raw)
 }
@@ -560,24 +560,24 @@ pub fn WireReader::read_raw_bytes(
 }
 
 ///|
-/// Read a ZMTP short string (`1-byte length` + string bytes).
+/// Read a ZMTP short string (`1-byte length` + UTF-8 string bytes).
 pub fn WireReader::read_short_string(
   self : WireReader,
 ) -> String raise ZmqError {
   let len = self.read_u8()
   let raw = self.read_raw_bytes(len)
-  ascii_bytes_to_string(raw)
+  utf8_bytes_to_string(raw)
 }
 
 ///|
-/// Read a ZMTP long string (`4-byte big-endian length` + string bytes).
+/// Read a ZMTP long string (`4-byte big-endian length` + UTF-8 string bytes).
 pub fn WireReader::read_long_string(self : WireReader) -> String raise ZmqError {
   let len = self.read_i32_be()
   if len < 0 || len > DEFAULT_MAX_FRAME_SIZE {
     raise ProtocolError("WireReader invalid long string length \{len}")
   }
   let raw = self.read_raw_bytes(len)
-  ascii_bytes_to_string(raw)
+  utf8_bytes_to_string(raw)
 }
 
 ///|

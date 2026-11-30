@@ -791,3 +791,28 @@ pub async fn zap_authenticate_over_socket(
   let raw_reply = req_socket.recv()
   ZapReply::from_message(raw_reply)
 }
+
+///|
+/// Enrich a peer's ZMTP `Metadata` with `User-Id` and custom properties returned
+/// inside an authenticated `200 OK` `ZapReply` (RFC 27 Section 2.2).
+pub fn merge_zap_reply_metadata(meta : Metadata, reply : ZapReply) -> Metadata {
+  let props : Array[(String, Bytes)] = Array(
+    capacity=meta.properties.length() + 4,
+  )
+  for pair in meta.properties {
+    props.push(pair)
+  }
+  let decoded_extra = decode_zap_metadata_blob(reply.metadata) catch { _ => [] }
+  let mut has_user_id = false
+  for pair in decoded_extra {
+    let (k, v) = pair
+    if ascii_to_upper(k) == "USER-ID" {
+      has_user_id = true
+    }
+    props.push((k, string_to_utf8_bytes(v)))
+  }
+  if !has_user_id && !reply.user_id.is_empty() {
+    props.push(("User-Id", string_to_utf8_bytes(reply.user_id)))
+  }
+  { socket_type: meta.socket_type, identity: meta.identity, properties: props, }
+}

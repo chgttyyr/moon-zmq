@@ -18,8 +18,10 @@ async fn main {
         let ev = srv_monitor.get() catch { _ => break }
         match ev {
           Listening(ep) => println("[Monitor Event] Server listening on \{ep}")
+          Accepted(id) =>
+            println("[Monitor Event] Peer accepted: pipe_id=\{id}")
           Connected(id) =>
-            println("[Monitor Event] New peer connected: pipe_id=\{id}")
+            println("[Monitor Event] Peer connected: pipe_id=\{id}")
           HandshakeSucceeded(peer_type, ident) =>
             println(
               "[Monitor Event] Handshake completed: peer_type=\{peer_type}, identity='\{@moon_zmq.ascii_bytes_to_string(ident)}'",
